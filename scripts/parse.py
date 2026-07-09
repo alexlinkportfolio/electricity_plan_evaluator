@@ -1,0 +1,155 @@
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+RAW_DIR = Path("data/raw")
+
+SYSTEM_PROMPT = (
+    "You are a pricing parser for Texas electricity plans. Extract pricing details "
+    "from the text below and return ONLY valid JSON with this exact structure:\n"
+    '{"base_charge": <number or null>, "energy_rate_per_kwh": <number or null>, '
+    '"min_usage_fee": {"applies_under_kwh": <number>, "fee_amount": <number>} or null, '
+    '"bill_credits": [{"min_kwh": <number>, "max_kwh": <number or null>, "credit_amount": <number>}], '
+    '"tiered_rates": [{"min_kwh": <number>, "max_kwh": <number or null>, "rate_per_kwh": <number>}]}\n'
+    "Return null for any field you cannot extract with confidence. "
+    "Return empty arrays [] for lists with no items. Return only the JSON object, no explanation."
+)
+
+REQUIRED_KEYS = {"base_charge", "energy_rate_per_kwh", "min_usage_fee", "bill_credits", "tiered_rates"}
+
+TDU_CODE_MAP = {
+    "ONCOR": "Oncor",
+    "CENTERPOINT": "CenterPoint",
+    "AEP CENTRAL": "AEP Central",
+    "AEP NORTH": "AEP North",
+    "TNMP": "TNMP",
+}
+
+
+def compute_hash(fees_credits: str, special_terms: str) -> str:
+    text = (fees_credits or "") + "|" + (special_terms or "")
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def normalize_tdu(utility_code: str) -> str:
+    return TDU_CODE_MAP.get(utility_code.upper().strip(), utility_code.strip())
+
+
+def make_llm_client():
+    provider = os.getenv("LLM_PROVIDER", "anthropic")
+    if provider == "lm_studio":
+        from openai import OpenAI
+        client = OpenAI(base_url="http://localhost:1234/v1", api_key="lm-studio")
+        model = os.getenv("LM_STUDIO_MODEL", "local-model")
+        return client, model, "lm_studio"
+    import anthropic
+    client = anthropic.Anthropic()
+    return client, "claude-haiku-4-5", "anthropic"
+
+
+def call_llm(client, model: str, provider: str, user_text: str) -> str:
+    if provider == "lm_studio":
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_text},
+            ],
+            max_tokens=500,
+        )
+        return response.choices[0].message.content
+    response = client.messages.create(
+        model=model,
+        max_tokens=500,
+        system=SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_text}],
+    )
+    return response.content[0].text
+
+
+def parse_pricing(raw_text: str, client, model: str, provider: str) -> tuple:
+    try:
+        raw_response = call_llm(client, model, provider, raw_text)
+        pricing = json.loads(raw_response)
+        if not REQUIRED_KEYS.issubset(pricing.keys()):
+            return None, "pending_review"
+        return pricing, "verified"
+    except Exception:
+        return None, "pending_review"
+
+
+def _parse_float(val):
+    try:
+        return float(str(val).replace("$", "").replace(",", "").strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _parse_int(val):
+    try:
+        return int(str(val).strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _parse_renewable(val: str):
+    match = re.search(r"(\d+)", str(val))
+    return int(match.group(1)) if match else None
+
+
+def main():
+    raw_plans = json.loads((RAW_DIR / "plans-raw.json").read_text())
+
+    prev_parsed_path = RAW_DIR / "plans-parsed.json"
+    prev_by_id: dict = {}
+    if prev_parsed_path.exists():
+        prev_by_id = {p["plan_id"]: p for p in json.loads(prev_parsed_path.read_text())}
+
+    client, model, provider = make_llm_client()
+    results = []
+    skipped = parsed = 0
+
+    for row in raw_plans:
+        plan_id = row.get("IDFROM", "").strip()
+        fees = row.get("Fees/Credits", "") or ""
+        terms = row.get("SpecialTerms", "") or ""
+        pricing_hash = compute_hash(fees, terms)
+
+        if plan_id in prev_by_id and prev_by_id[plan_id].get("pricing_hash") == pricing_hash:
+            results.append(prev_by_id[plan_id])
+            skipped += 1
+            continue
+
+        user_text = f"Fees/Credits: {fees}\nSpecial Terms: {terms}"
+        pricing, parse_status = parse_pricing(user_text, client, model, provider)
+        parsed += 1
+
+        results.append({
+            "plan_id": plan_id,
+            "provider_name": row.get("RepName", "").strip(),
+            "plan_name": row.get("PlanName", "").strip(),
+            "tdu": normalize_tdu(row.get("UtilityCode", "")),
+            "term_months": _parse_int(row.get("TermValue")),
+            "cancellation_fee": _parse_float(row.get("TerminationFee")),
+            "renewable_pct": _parse_renewable(row.get("RenewableEnergyDesc", "")),
+            "enroll_url": row.get("enroll_url", "").strip(),
+            "facts_url": row.get("facts_url", "").strip(),
+            "parse_status": parse_status,
+            "pricing_hash": pricing_hash,
+            "pricing": pricing,
+            "csv_fallback": {
+                "avg_500_kwh": _parse_float(row.get("PriceKWH500")),
+                "avg_1000_kwh": _parse_float(row.get("PriceKWH1000")),
+                "avg_2000_kwh": _parse_float(row.get("PriceKWH2000")),
+            },
+        })
+
+    with open(prev_parsed_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2)
+    print(f"Parsed {parsed} plans, skipped {skipped} unchanged, total {len(results)}")
+
+
+if __name__ == "__main__":
+    main()
