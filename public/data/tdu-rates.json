@@ -1,0 +1,7 @@
+{
+  "Oncor":       { "customer_charge": 3.42, "delivery_rate_per_kwh": 0.0386 },
+  "CenterPoint": { "customer_charge": 4.39, "delivery_rate_per_kwh": 0.0374 },
+  "TNMP":        { "customer_charge": 2.19, "delivery_rate_per_kwh": 0.0441 },
+  "AEP Central": { "customer_charge": 3.14, "delivery_rate_per_kwh": 0.0352 },
+  "AEP North":   { "customer_charge": 3.14, "delivery_rate_per_kwh": 0.0361 }
+}
