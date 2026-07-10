@@ -13,7 +13,7 @@ def fetch_eia_data(api_key: str) -> list[dict]:
         "frequency": "monthly",
         "data[0]": "sales",
         "facets[stateid][]": "TX",
-        "facets[sectorName][]": "residential",
+        "facets[sectorid][]": "RES",
         "sort[0][column]": "period",
         "sort[0][direction]": "desc",
         "length": "24",
@@ -29,8 +29,8 @@ def sort_by_period(data: list[dict]) -> list[dict]:
 
 
 def compute_multipliers(last_12: list[dict]) -> list[float]:
-    annual_total = sum(r["sales"] for r in last_12)
-    return [(r["sales"] / annual_total) * 12 for r in last_12]
+    annual_total = sum(float(r["sales"]) for r in last_12)
+    return [(float(r["sales"]) / annual_total) * 12 for r in last_12]
 
 
 def main():

@@ -29,8 +29,8 @@ def parse_csv(csv_text: str) -> list[dict]:
             continue
         record = dict(zip(headers, row))
         if (
-            record.get("PlanType", "").strip() == "Fixed Rate"
-            and record.get("Prepaid", "").strip() == "No"
+            record.get("RateType", "").strip() == "Fixed"
+            and record.get("PrePaid", "").strip() == "False"
         ):
             plans.append(record)
     return plans

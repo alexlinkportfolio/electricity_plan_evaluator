@@ -21,10 +21,16 @@ REQUIRED_KEYS = {"base_charge", "energy_rate_per_kwh", "min_usage_fee", "bill_cr
 
 TDU_CODE_MAP = {
     "ONCOR": "Oncor",
+    "ONCOR ELECTRIC DELIVERY COMPANY": "Oncor",
     "CENTERPOINT": "CenterPoint",
+    "CENTERPOINT ENERGY HOUSTON ELECTRIC LLC": "CenterPoint",
     "AEP CENTRAL": "AEP Central",
+    "AEP TEXAS CENTRAL": "AEP Central",
     "AEP NORTH": "AEP North",
+    "AEP TEXAS NORTH": "AEP North",
     "TNMP": "TNMP",
+    "TEXAS-NEW MEXICO POWER COMPANY": "TNMP",
+    "LUBBOCK POWER & LIGHT SYSTEM": "Lubbock Power & Light",
 }
 
 
@@ -112,7 +118,7 @@ def main():
     skipped = parsed = 0
 
     for row in raw_plans:
-        plan_id = row.get("IDFROM", "").strip()
+        plan_id = row.get("idKey", "").strip()
         fees = row.get("Fees/Credits", "") or ""
         terms = row.get("SpecialTerms", "") or ""
         pricing_hash = compute_hash(fees, terms)
@@ -128,21 +134,21 @@ def main():
 
         results.append({
             "plan_id": plan_id,
-            "provider_name": row.get("RepName", "").strip(),
-            "plan_name": row.get("PlanName", "").strip(),
-            "tdu": normalize_tdu(row.get("UtilityCode", "")),
+            "provider_name": row.get("RepCompany", "").strip(),
+            "plan_name": row.get("Product", "").strip(),
+            "tdu": normalize_tdu(row.get("TduCompanyName", "")),
             "term_months": _parse_int(row.get("TermValue")),
-            "cancellation_fee": _parse_float(row.get("TerminationFee")),
-            "renewable_pct": _parse_renewable(row.get("RenewableEnergyDesc", "")),
-            "enroll_url": row.get("enroll_url", "").strip(),
-            "facts_url": row.get("facts_url", "").strip(),
+            "cancellation_fee": _parse_float(row.get("CancelFee")),
+            "renewable_pct": _parse_int(row.get("Renewable")),
+            "enroll_url": row.get("EnrollURL", "").strip(),
+            "facts_url": row.get("FactsURL", "").strip(),
             "parse_status": parse_status,
             "pricing_hash": pricing_hash,
             "pricing": pricing,
             "csv_fallback": {
-                "avg_500_kwh": _parse_float(row.get("PriceKWH500")),
-                "avg_1000_kwh": _parse_float(row.get("PriceKWH1000")),
-                "avg_2000_kwh": _parse_float(row.get("PriceKWH2000")),
+                "avg_500_kwh": _parse_float(row.get("kwh500")),
+                "avg_1000_kwh": _parse_float(row.get("kwh1000")),
+                "avg_2000_kwh": _parse_float(row.get("kwh2000")),
             },
         })
 
