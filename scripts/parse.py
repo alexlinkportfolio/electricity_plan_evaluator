@@ -1,8 +1,12 @@
 import hashlib
+import io
 import json
 import os
 import re
 from pathlib import Path
+
+import httpx
+import pypdf
 
 RAW_DIR = Path("data/raw")
 
@@ -34,13 +38,36 @@ TDU_CODE_MAP = {
 }
 
 
-def compute_hash(fees_credits: str, special_terms: str) -> str:
-    text = (fees_credits or "") + "|" + (special_terms or "")
+def compute_hash(fees_credits: str, special_terms: str, pdf_text: str = "") -> str:
+    text = (fees_credits or "") + "|" + (special_terms or "") + "|" + (pdf_text or "")
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 def normalize_tdu(utility_code: str) -> str:
     return TDU_CODE_MAP.get(utility_code.upper().strip(), utility_code.strip())
+
+
+def fetch_pdf_text(url: str) -> str:
+    if not url:
+        return ""
+    try:
+        response = httpx.get(url, timeout=30, follow_redirects=True)
+        response.raise_for_status()
+        reader = pypdf.PdfReader(io.BytesIO(response.content))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception:
+        return ""
+
+
+def build_pricing_prompt(pdf_text: str, fees_credits: str, special_terms: str) -> str:
+    parts = []
+    if pdf_text:
+        parts.append(f"EFL Document:\n{pdf_text}")
+    if fees_credits:
+        parts.append(f"Fees/Credits (from PUCT): {fees_credits}")
+    if special_terms:
+        parts.append(f"Special Terms (from PUCT): {special_terms}")
+    return "\n\n".join(parts)
 
 
 def make_llm_client():
@@ -116,21 +143,28 @@ def main():
     client, model, provider = make_llm_client()
     results = []
     skipped = parsed = 0
+    total = len(raw_plans)
 
-    for row in raw_plans:
+    for i, row in enumerate(raw_plans, 1):
         plan_id = row.get("idKey", "").strip()
         fees = row.get("Fees/Credits", "") or ""
         terms = row.get("SpecialTerms", "") or ""
-        pricing_hash = compute_hash(fees, terms)
+        facts_url = row.get("FactsURL", "").strip()
+
+        pdf_text = fetch_pdf_text(facts_url)
+        pricing_hash = compute_hash(fees, terms, pdf_text)
 
         if plan_id in prev_by_id and prev_by_id[plan_id].get("pricing_hash") == pricing_hash:
             results.append(prev_by_id[plan_id])
             skipped += 1
             continue
 
-        user_text = f"Fees/Credits: {fees}\nSpecial Terms: {terms}"
+        user_text = build_pricing_prompt(pdf_text, fees, terms)
         pricing, parse_status = parse_pricing(user_text, client, model, provider)
         parsed += 1
+
+        if i % 50 == 0:
+            print(f"  {i}/{total} plans processed ({skipped} skipped, {parsed} parsed)...")
 
         results.append({
             "plan_id": plan_id,
@@ -141,7 +175,7 @@ def main():
             "cancellation_fee": _parse_float(row.get("CancelFee")),
             "renewable_pct": _parse_int(row.get("Renewable")),
             "enroll_url": row.get("EnrollURL", "").strip(),
-            "facts_url": row.get("FactsURL", "").strip(),
+            "facts_url": facts_url,
             "parse_status": parse_status,
             "pricing_hash": pricing_hash,
             "pricing": pricing,

@@ -1,7 +1,8 @@
+import io
 import sys
 from unittest.mock import MagicMock, patch
 sys.path.insert(0, "scripts")
-from parse import compute_hash, parse_pricing, normalize_tdu, _parse_float, _parse_int, _parse_renewable
+from parse import compute_hash, parse_pricing, normalize_tdu, _parse_float, _parse_int, _parse_renewable, fetch_pdf_text, build_pricing_prompt
 
 def test_compute_hash_same_input_same_output():
     h1 = compute_hash("Bill credit $50", "No special terms")
@@ -74,3 +75,72 @@ def test_parse_renewable_extracts_percentage():
     assert _parse_renewable("15%") == 15
     assert _parse_renewable("None") is None
     assert _parse_renewable("") is None
+
+# --- compute_hash with pdf_text ---
+
+def test_compute_hash_pdf_text_changes_hash():
+    h1 = compute_hash("fees", "terms", pdf_text="")
+    h2 = compute_hash("fees", "terms", pdf_text="Base Charge: $9.95")
+    assert h1 != h2
+
+def test_compute_hash_pdf_text_defaults_to_empty():
+    h1 = compute_hash("fees", "terms")
+    h2 = compute_hash("fees", "terms", pdf_text="")
+    assert h1 == h2
+
+# --- fetch_pdf_text ---
+
+def test_fetch_pdf_text_returns_empty_on_http_error():
+    with patch("httpx.get") as mock_get:
+        mock_get.side_effect = Exception("connection refused")
+        result = fetch_pdf_text("https://example.com/plan.pdf")
+    assert result == ""
+
+def test_fetch_pdf_text_returns_empty_on_bad_status():
+    with patch("httpx.get") as mock_get:
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.side_effect = Exception("404")
+        mock_get.return_value = mock_resp
+        result = fetch_pdf_text("https://example.com/plan.pdf")
+    assert result == ""
+
+def test_fetch_pdf_text_returns_empty_on_invalid_pdf_bytes():
+    with patch("httpx.get") as mock_get:
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.content = b"not a pdf"
+        mock_get.return_value = mock_resp
+        result = fetch_pdf_text("https://example.com/plan.pdf")
+    assert result == ""
+
+def test_fetch_pdf_text_skips_empty_url():
+    result = fetch_pdf_text("")
+    assert result == ""
+
+# --- build_pricing_prompt ---
+
+def test_build_pricing_prompt_includes_pdf_text_when_present():
+    prompt = build_pricing_prompt(
+        pdf_text="Base Charge: $9.95\nEnergy Charge: 8.0c per kWh",
+        fees_credits="Bill credit $50 at 1000 kWh",
+        special_terms="New customers only",
+    )
+    assert "Base Charge" in prompt
+    assert "Bill credit $50" in prompt
+    assert "New customers only" in prompt
+
+def test_build_pricing_prompt_works_without_pdf():
+    prompt = build_pricing_prompt(
+        pdf_text="",
+        fees_credits="Bill credit $50 at 1000 kWh",
+        special_terms="",
+    )
+    assert "Bill credit $50" in prompt
+
+def test_build_pricing_prompt_pdf_appears_before_csv_fields():
+    prompt = build_pricing_prompt(
+        pdf_text="PDF SECTION",
+        fees_credits="CSV SECTION",
+        special_terms="",
+    )
+    assert prompt.index("PDF SECTION") < prompt.index("CSV SECTION")
