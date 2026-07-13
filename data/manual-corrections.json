@@ -1,3 +1,14 @@
 {
-  "corrections": []
+  "corrections": [
+    {
+      "plan_id": "11677",
+      "pricing": {
+        "base_charge": 0.0,
+        "energy_rate_per_kwh": 0.084872,
+        "min_usage_fee": null,
+        "bill_credits": [],
+        "tiered_rates": []
+      }
+    }
+  ]
 }
